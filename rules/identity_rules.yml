@@ -1,0 +1,168 @@
+# Sigma-inspired detection rules for Microsoft Entra ID.
+# Each rule's `type` selects an evaluator in engine/detector.py; everything that
+# an analyst might want to tune lives here. MITRE ATT&CK Enterprise v19 naming.
+version: 1
+
+settings:
+  # Countries where sign-ins are normal for this (fictional) UK organisation.
+  expected_countries: [GB]
+  # Office egress. Trusted, with accurate geolocation.
+  corporate_ip_ranges: [203.0.113.0/24]
+  # Corporate VPN egress. Trusted, but geolocation does not reflect the user.
+  vpn_egress_ranges: [192.0.2.0/24]
+  # Window used by the correlator to join alerts for one user into a chain.
+  correlation_window_minutes: 60
+
+rules:
+  - id: ENTRA-001
+    type: password_spray
+    title: Password spray from a single source IP
+    mitre_id: T1110.003
+    mitre_technique: "Brute Force: Password Spraying"
+    mitre_tactic: Credential Access
+    severity: high
+    description: One IP fails authentication against many accounts, with few attempts per account.
+    thresholds:
+      error_codes: [50126, 50053]
+      min_distinct_users: 8
+      max_attempts_per_user: 3
+      window_minutes: 10
+
+  - id: ENTRA-002
+    type: spray_success
+    title: Successful sign-in from a password spray source
+    mitre_id: T1078.004
+    mitre_technique: "Valid Accounts: Cloud Accounts"
+    mitre_tactic: Initial Access
+    severity: critical
+    description: An account signed in successfully from an IP that was spraying passwords.
+    thresholds:
+      spray_rule_id: ENTRA-001
+      success_window_minutes: 30
+
+  - id: ENTRA-003
+    type: mfa_fatigue
+    title: Repeated MFA push denials (MFA fatigue)
+    mitre_id: T1621
+    mitre_technique: Multi-Factor Authentication Request Generation
+    mitre_tactic: Credential Access
+    severity: high
+    escalated_severity: critical   # used when a push is then approved
+    description: Many denied MFA prompts for one user in a short period.
+    thresholds:
+      error_codes: [500121]
+      min_denials: 5
+      window_minutes: 10
+      success_window_minutes: 15
+
+  - id: ENTRA-004
+    type: impossible_travel
+    title: Impossible travel between successful sign-ins
+    mitre_id: T1078.004
+    mitre_technique: "Valid Accounts: Cloud Accounts"
+    mitre_tactic: Initial Access
+    severity: medium
+    description: Two successful sign-ins too far apart to be explained by real travel. VPN egress is ignored.
+    thresholds:
+      max_speed_kmh: 900
+      min_distance_km: 500
+      cooldown_minutes: 60
+
+  - id: ENTRA-005
+    type: device_code_abuse
+    title: Suspicious device code flow sign-in
+    mitre_id: T1528
+    mitre_technique: Steal Application Access Token
+    mitre_tactic: Credential Access
+    severity: high
+    description: Device code authentication from an untrusted IP that is outside expected countries or on an unmanaged device.
+    thresholds: {}
+
+  - id: ENTRA-006
+    type: audit_after_risky_signin
+    title: MFA method registered after a risky sign-in
+    mitre_id: T1556.006
+    mitre_technique: "Modify Authentication Process: Multi-Factor Authentication"
+    mitre_tactic: Persistence
+    severity: high
+    description: New security info registered shortly after the same user had a risky sign-in.
+    thresholds:
+      activities: [User registered security info]
+      lookback_minutes: 60
+
+  - id: ENTRA-007
+    type: audit_after_risky_signin
+    title: Device registered after a risky sign-in
+    mitre_id: T1098.005
+    mitre_technique: "Account Manipulation: Device Registration"
+    mitre_tactic: Persistence
+    severity: high
+    description: New device registered shortly after the same user had a risky sign-in.
+    thresholds:
+      activities: [Register device]
+      lookback_minutes: 60
+
+  - id: ENTRA-008
+    type: privileged_role_assignment
+    title: Privileged directory role assigned outside PIM
+    mitre_id: T1098.003
+    mitre_technique: "Account Manipulation: Additional Cloud Roles"
+    mitre_tactic: Privilege Escalation
+    severity: high
+    escalated_severity: critical   # used when the actor had a risky sign-in
+    description: A member was permanently added to a high-privilege role.
+    thresholds:
+      lookback_minutes: 60
+      excluded_initiators: [MS-PIM]
+      privileged_roles:
+        - Global Administrator
+        - Privileged Role Administrator
+        - Privileged Authentication Administrator
+        - Security Administrator
+        - Exchange Administrator
+        - Application Administrator
+        - Cloud Application Administrator
+        - Conditional Access Administrator
+
+  - id: ENTRA-009
+    type: risky_oauth_consent
+    title: OAuth consent granting high-risk permissions
+    mitre_id: T1528
+    mitre_technique: Steal Application Access Token
+    mitre_tactic: Credential Access
+    severity: high
+    description: An application was granted delegated access to mail, files or directory data.
+    thresholds:
+      high_risk_scopes:
+        - Mail.Read
+        - Mail.ReadWrite
+        - Mail.Send
+        - Files.ReadWrite.All
+        - MailboxSettings.ReadWrite
+        - Directory.ReadWrite.All
+
+  - id: ENTRA-010
+    type: audit_after_risky_signin
+    title: Application credential added after a risky sign-in
+    mitre_id: T1098.001
+    mitre_technique: "Account Manipulation: Additional Cloud Credentials"
+    mitre_tactic: Persistence
+    severity: critical
+    description: A secret or certificate was added to an app or service principal by a user with a recent risky sign-in.
+    thresholds:
+      activities:
+        - Add service principal credentials
+        - "Update application – Certificates and secrets management"
+      lookback_minutes: 60
+
+  - id: ENTRA-011
+    type: conditional_access_tamper
+    title: Conditional Access policy disabled, weakened or deleted
+    mitre_id: T1556.009
+    mitre_technique: "Modify Authentication Process: Conditional Access Policies"
+    mitre_tactic: Defense Impairment
+    severity: high
+    escalated_severity: critical   # used when the actor had a risky sign-in
+    description: An enforced Conditional Access policy stopped being enforced.
+    thresholds:
+      lookback_minutes: 60
